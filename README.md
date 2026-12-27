@@ -27,7 +27,7 @@ Students watching long coding or math lectures constantly pause to take screensh
 | Metric | Result |
 | --- | --- |
 | TypeScript check (`extension`, `worker`, `eval`) | Exit 0 |
-| Automated tests (Vitest) | **8/8 files, 50/50 passed** |
+| Automated tests (Vitest) | **8/8 files, 54/54 passed** |
 | 30-frame eval weighted accuracy | **98.8%** |
 | Dark-mode detection accuracy | **100.0%** |
 | Vision escalation (P / R / F1) | **1.000 / 1.000 / 1.000** |
@@ -51,7 +51,7 @@ Start dev servers:
 
 ```bash
 npm run dev:extension
-npm run dev:worker        # [http://127.0.0.1:8787](http://127.0.0.1:8787)
+npm run dev:worker        # http://127.0.0.1:8787
 ```
 
 Deploy worker:

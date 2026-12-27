@@ -22,6 +22,18 @@ const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
 const rawVersion = process.env.RELEASE_VERSION || pkg.version || '0.1.0';
 const versionTag = rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`;
 
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+const expectedManifestVersion = rawVersion.trim().replace(/^v/i, '');
+if (
+  /^\d+(?:\.\d+){0,3}$/.test(expectedManifestVersion) &&
+  manifest.version !== expectedManifestVersion
+) {
+  console.error(
+    `[package-extension] Version mismatch: manifest.json has "${manifest.version}", expected "${expectedManifestVersion}". Rebuild with RELEASE_VERSION=${versionTag} or update apps/extension/package.json.`,
+  );
+  process.exit(1);
+}
+
 fs.mkdirSync(releaseDir, { recursive: true });
 const zipName = `framenote-chrome-mv3-${versionTag}.zip`;
 const zipPath = path.join(releaseDir, zipName);
