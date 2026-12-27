@@ -114,18 +114,30 @@ export const StudyCard: React.FC<StudyCardProps> = ({
 
   // Only render standalone latexBlocks / codeBlocks if not already embedded in card.markdown
   const extraMarkdown = useMemo(() => {
-    const mdNorm = normalizeText(card.markdown || '');
+    const rawMd = card.markdown || '';
+    const mdNorm = normalizeText(rawMd);
+    const mdLatexNorm = mdNorm
+      .replace(/\$+/g, '')
+      .replace(/\\(?:left|right)\b/g, '')
+      .replace(/\s+/g, '');
+    const mdHasDisplayMath = rawMd.includes('$$') || rawMd.includes('\\[');
     const parts: string[] = [];
 
-    for (const expr of card.latexBlocks || []) {
-      const trimmed = expr.trim();
-      if (!trimmed) continue;
-      if (!mdNorm.includes(normalizeText(trimmed))) {
-        parts.push(
-          trimmed.startsWith('$$') && trimmed.endsWith('$$')
-            ? trimmed
-            : `$$\n${trimmed}\n$$`,
-        );
+    if (!mdHasDisplayMath) {
+      for (const expr of card.latexBlocks || []) {
+        const trimmed = expr.trim();
+        if (!trimmed) continue;
+        const exprNorm = normalizeText(trimmed)
+          .replace(/\$+/g, '')
+          .replace(/\\(?:left|right)\b/g, '')
+          .replace(/\s+/g, '');
+        if (exprNorm && !mdLatexNorm.includes(exprNorm)) {
+          parts.push(
+            trimmed.startsWith('$$') && trimmed.endsWith('$$')
+              ? trimmed
+              : `$$\n${trimmed}\n$$`,
+          );
+        }
       }
     }
 
@@ -159,6 +171,7 @@ export const StudyCard: React.FC<StudyCardProps> = ({
           rawOcrText: card.rawOcrText,
           ocrConfidence: card.ocrConfidence,
           bypassCache: true,
+          categoryHint: card.category,
         },
         settings,
       );
@@ -175,6 +188,7 @@ export const StudyCard: React.FC<StudyCardProps> = ({
         codeBlocks: Array.isArray(res.codeBlocks) ? res.codeBlocks : [],
         latexBlocks: Array.isArray(res.latexBlocks) ? res.latexBlocks : [],
         ocrConfidence: res.confidence,
+        problemStatement: res.problemStatement || card.problemStatement,
       });
     } catch (err) {
       const msg =

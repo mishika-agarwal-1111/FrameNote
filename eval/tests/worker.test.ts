@@ -445,4 +445,49 @@ describe('Cloudflare Worker API', () => {
     expect(res.markdown).toContain('\\cos^2\\theta');
     expect(res.latexBlocks).toContain('\\cos\\theta = \\pm \\frac{1}{2}');
   });
+
+  it('enables Gemma 4 thinking mode for math frames, strips <thought> blocks, and returns problemStatement', async () => {
+    let capturedInput: Record<string, unknown> | undefined;
+    const mockAi = {
+      run: vi.fn(async (_model: string, input: Record<string, unknown>) => {
+        capturedInput = input;
+        return {
+          choices: [
+            {
+              message: {
+                content:
+                  '<thought>Check: (1/2)^2 + (1/sqrt(2))^2 + cos^2(theta) = 1 => cos^2(theta) = 1/4 => theta = pi/3.</thought>\n' +
+                  JSON.stringify({
+                    title: 'Vector Algebra Acute Angle',
+                    category: 'math',
+                    problemStatement:
+                      'If a unit vector a makes angle pi/3 with i, pi/4 with j and acute angle theta with k, find theta.',
+                    markdown: '**Final Answer:** $$\\theta = \\frac{\\pi}{3}$$',
+                    codeBlocks: [],
+                    latexBlocks: ['\\theta = \\frac{\\pi}{3}'],
+                    confidence: 94,
+                  }),
+              },
+            },
+          ],
+        };
+      }),
+    } as unknown as Env['AI'];
+
+    const res = await analyzeFrameVision(
+      {
+        imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        mimeType: 'image/jpeg',
+        frameHash: '7777777777777777777777777777777777777777777777777777777777777777',
+        categoryHint: 'math',
+      },
+      { AI: mockAi },
+    );
+
+    expect(capturedInput?.chat_template_kwargs).toEqual({ enable_thinking: true });
+    expect(capturedInput?.max_tokens).toBe(3200);
+    expect(res.problemStatement).toContain('unit vector');
+    expect(res.markdown).not.toContain('<thought>');
+    expect(res.markdown).toContain('\\theta = \\frac{\\pi}{3}');
+  });
 });

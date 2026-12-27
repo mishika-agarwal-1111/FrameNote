@@ -12,6 +12,7 @@ type BlockNode =
   | { type: 'math-display'; expr: string }
   | { type: 'heading'; level: 1 | 2 | 3; text: string }
   | { type: 'list'; items: string[] }
+  | { type: 'ordered-list'; items: string[] }
   | { type: 'paragraph'; text: string };
 
 function escapeHtml(text: string): string {
@@ -98,7 +99,8 @@ function parseBlocks(markdown: string): BlockNode[] {
       trimmed.startsWith('$$') ||
       trimmed.startsWith('\\[') ||
       /^#{1,3}\s+/.test(trimmed) ||
-      /^[-*]\s+/.test(trimmed)
+      /^[-*]\s+/.test(trimmed) ||
+      /^\d+[.)]\s+/.test(trimmed)
     );
   };
 
@@ -182,6 +184,19 @@ function parseBlocks(markdown: string): BlockNode[] {
         i++;
       }
       blocks.push({ type: 'list', items });
+      continue;
+    }
+
+    // Numbered list (1. or 1))
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length) {
+        const itemMatch = /^\s*\d+[.)]\s+(.+)$/.exec(lines[i]);
+        if (!itemMatch) break;
+        items.push(itemMatch[1].trim());
+        i++;
+      }
+      blocks.push({ type: 'ordered-list', items });
       continue;
     }
 
@@ -278,6 +293,21 @@ export const MathMarkdown: React.FC<MathMarkdownProps> = ({
                   />
                 ))}
               </ul>
+            );
+          case 'ordered-list':
+            return (
+              <ol
+                key={`ol-${index}`}
+                className="my-1 ml-4 list-decimal space-y-1.5 text-[var(--fn-text-secondary)] marker:text-[var(--fn-text-muted)]"
+              >
+                {block.items.map((item, itemIdx) => (
+                  <li
+                    key={itemIdx}
+                    className="break-words"
+                    dangerouslySetInnerHTML={{ __html: renderInlineSafe(item) }}
+                  />
+                ))}
+              </ol>
             );
           case 'paragraph':
             return (

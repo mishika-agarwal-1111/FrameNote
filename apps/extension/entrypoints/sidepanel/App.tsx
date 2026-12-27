@@ -15,9 +15,10 @@ import {
   stripDataUrlPrefix,
 } from '../../lib/api';
 import {
+  findMatchingSlideCard,
+  findMatchingSlideCardByAnchor,
   getLatestCard,
   mergeCardInPlace,
-  shouldMergeIntoCard,
 } from '../../lib/card-merger';
 import { runLocalOcr } from '../../lib/ocr';
 import {
@@ -340,15 +341,17 @@ export const App: React.FC = () => {
       },
     ): Promise<StudyCardType> => {
       const existingSession = sessionsRef.current.find((s) => s.id === card.sessionId);
-      const latestCard = existingSession ? getLatestCard(existingSession.cards) : null;
+      const matchedCard = existingSession
+        ? findMatchingSlideCard(existingSession.cards, card, options?.diffScore)
+        : null;
 
-      if (latestCard && shouldMergeIntoCard(latestCard, card, options?.diffScore)) {
-        const merged = mergeCardInPlace(latestCard, card);
-        const oldImageKey = latestCard.imageKey;
+      if (matchedCard) {
+        const merged = mergeCardInPlace(matchedCard, card);
+        const oldImageKey = matchedCard.imageKey;
         await persistSessionUpdate(
           (session) => ({
             ...session,
-            cards: session.cards.map((c) => (c.id === latestCard.id ? merged : c)),
+            cards: session.cards.map((c) => (c.id === matchedCard.id ? merged : c)),
           }),
           card.sessionId,
         );
@@ -413,22 +416,30 @@ export const App: React.FC = () => {
           audioNotes: [],
           rawOcrText: ocr.rawText,
           darkModeInverted: ocr.darkModeInverted,
+          slideAnchor: message.slideAnchor,
         };
 
         const existingSession = sessionsRef.current.find((s) => s.id === sessionId);
-        const latestCard = existingSession ? getLatestCard(existingSession.cards) : null;
+        const existingCards = existingSession?.cards ?? [];
+        const latestCard = getLatestCard(existingCards);
+        const anchorMatch = findMatchingSlideCardByAnchor(
+          existingCards,
+          message.slideAnchor,
+        );
 
         if (currentSettings.autoEscalateVision && ocrCard.needsVisionReview) {
-          const isVisualContinuation = Boolean(
-            latestCard &&
-              latestCard.provenance !== 'edited' &&
-              message.diffScore < 0.35,
-          );
+          const preTarget =
+            anchorMatch ??
+            (latestCard &&
+            latestCard.provenance !== 'edited' &&
+            message.diffScore < 0.35
+              ? latestCard
+              : null);
 
-          if (isVisualContinuation && latestCard) {
-            // Keep clean previous content visible while Vision AI updates it in-place.
+          if (preTarget) {
+            // Keep existing slide card visible while Vision AI analyzes the updated frame.
             updateCardInSession({
-              ...latestCard,
+              ...preTarget,
               visionStatus: 'loading',
               visionError: undefined,
             });
@@ -442,6 +453,7 @@ export const App: React.FC = () => {
                   timestampSec: message.timestampSec,
                   rawOcrText: ocr.rawText,
                   ocrConfidence: ocr.averageConfidence,
+                  categoryHint: ocr.category,
                 },
                 currentSettings,
               );
@@ -457,15 +469,34 @@ export const App: React.FC = () => {
                 codeBlocks: Array.isArray(res.codeBlocks) ? res.codeBlocks : [],
                 latexBlocks: Array.isArray(res.latexBlocks) ? res.latexBlocks : [],
                 ocrConfidence: res.confidence,
+                problemStatement: res.problemStatement,
               };
 
-              if (shouldMergeIntoCard(latestCard, visionCard, message.diffScore)) {
-                const merged = mergeCardInPlace(latestCard, visionCard);
-                const oldImageKey = latestCard.imageKey;
+              const freshCards =
+                sessionsRef.current.find((s) => s.id === sessionId)?.cards ??
+                existingCards;
+              const finalMatch = findMatchingSlideCard(
+                freshCards,
+                visionCard,
+                message.diffScore,
+              );
+
+              if (finalMatch) {
+                const merged = mergeCardInPlace(finalMatch, visionCard);
+                const oldImageKey = finalMatch.imageKey;
                 await persistSessionUpdate(
                   (session) => ({
                     ...session,
-                    cards: session.cards.map((c) => (c.id === latestCard.id ? merged : c)),
+                    cards: session.cards.map((c) => {
+                      if (c.id === finalMatch.id) return merged;
+                      if (c.id === preTarget.id) {
+                        return {
+                          ...c,
+                          visionStatus: c.provenance === 'vision-ai' ? 'done' : 'idle',
+                        };
+                      }
+                      return c;
+                    }),
                   }),
                   sessionId,
                 );
@@ -474,14 +505,14 @@ export const App: React.FC = () => {
                 }
               } else {
                 updateCardInSession({
-                  ...latestCard,
-                  visionStatus: latestCard.provenance === 'vision-ai' ? 'done' : 'idle',
+                  ...preTarget,
+                  visionStatus: preTarget.provenance === 'vision-ai' ? 'done' : 'idle',
                 });
                 await appendCardToSession(visionCard, fallbackMeta);
               }
             } catch (err) {
               updateCardInSession({
-                ...latestCard,
+                ...preTarget,
                 visionStatus: 'error',
                 visionError:
                   err instanceof Error ? err.message : 'Auto Vision AI failed',
@@ -505,6 +536,7 @@ export const App: React.FC = () => {
                 timestampSec: message.timestampSec,
                 rawOcrText: ocr.rawText,
                 ocrConfidence: ocr.averageConfidence,
+                categoryHint: ocr.category,
               },
               currentSettings,
             );
@@ -520,20 +552,28 @@ export const App: React.FC = () => {
               codeBlocks: Array.isArray(res.codeBlocks) ? res.codeBlocks : [],
               latexBlocks: Array.isArray(res.latexBlocks) ? res.latexBlocks : [],
               ocrConfidence: res.confidence,
+              problemStatement: res.problemStatement,
             };
 
-            if (
-              latestCard &&
-              shouldMergeIntoCard(latestCard, visionCard, message.diffScore)
-            ) {
-              const merged = mergeCardInPlace(latestCard, visionCard);
-              const oldImageKey = latestCard.imageKey;
+            const freshCards = (
+              sessionsRef.current.find((s) => s.id === sessionId)?.cards ??
+              existingCards
+            ).filter((c) => c.id !== ocrCard.id);
+            const finalMatch = findMatchingSlideCard(
+              freshCards,
+              visionCard,
+              message.diffScore,
+            );
+
+            if (finalMatch) {
+              const merged = mergeCardInPlace(finalMatch, visionCard);
+              const oldImageKey = finalMatch.imageKey;
               await persistSessionUpdate(
                 (session) => ({
                   ...session,
                   cards: session.cards
                     .filter((c) => c.id !== ocrCard.id)
-                    .map((c) => (c.id === latestCard.id ? merged : c)),
+                    .map((c) => (c.id === finalMatch.id ? merged : c)),
                 }),
                 sessionId,
               );
@@ -554,7 +594,7 @@ export const App: React.FC = () => {
           return;
         }
 
-        // Local-OCR-only mode: merge in-place when continuing the same card.
+        // Local-OCR-only mode: merge into matching slide card anywhere in the session.
         await upsertOrAppendCard(ocrCard, {
           diffScore: message.diffScore,
           fallbackMeta,

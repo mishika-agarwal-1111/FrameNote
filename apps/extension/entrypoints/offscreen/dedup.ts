@@ -335,3 +335,180 @@ export class FrameDeduplicator {
     };
   }
 }
+
+export const SLIDE_ANCHOR_WIDTH = 96;
+export const SLIDE_ANCHOR_HEIGHT = 24;
+export const SLIDE_ANCHOR_TOP_FRACTION = 0.38;
+const ANCHOR_STRIPS = 6;
+const ANCHOR_BEST_STRIPS = 4;
+
+export interface SlideAnchorComparison {
+  stripDelta: number;
+  edgeDelta: number;
+  combined: number;
+}
+
+function bytesToBase64Pure(bytes: Uint8Array): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    out += alphabet[(triplet >> 18) & 0x3f];
+    out += alphabet[(triplet >> 12) & 0x3f];
+    out += i + 1 < bytes.length ? alphabet[(triplet >> 6) & 0x3f] : '=';
+    out += i + 2 < bytes.length ? alphabet[triplet & 0x3f] : '=';
+  }
+  return out;
+}
+
+function base64ToBytesPure(b64: string): Uint8Array | null {
+  const cleaned = b64.replace(/\s+/g, '');
+  if (!cleaned) return null;
+  if (typeof atob === 'function') {
+    try {
+      const bin = atob(cleaned);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    } catch {
+      return null;
+    }
+  }
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const lookup = new Int8Array(128).fill(-1);
+  for (let i = 0; i < alphabet.length; i++) lookup[alphabet.charCodeAt(i)] = i;
+  const len = cleaned.length;
+  if (len % 4 !== 0) return null;
+  const pad = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array((len / 4) * 3 - pad);
+  let outIdx = 0;
+  for (let i = 0; i < len; i += 4) {
+    const c0 = lookup[cleaned.charCodeAt(i)] ?? -1;
+    const c1 = lookup[cleaned.charCodeAt(i + 1)] ?? -1;
+    const c2 = cleaned[i + 2] === '=' ? 0 : (lookup[cleaned.charCodeAt(i + 2)] ?? -1);
+    const c3 = cleaned[i + 3] === '=' ? 0 : (lookup[cleaned.charCodeAt(i + 3)] ?? -1);
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) return null;
+    const triplet = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (outIdx < out.length) out[outIdx++] = (triplet >> 16) & 0xff;
+    if (outIdx < out.length) out[outIdx++] = (triplet >> 8) & 0xff;
+    if (outIdx < out.length) out[outIdx++] = triplet & 0xff;
+  }
+  return out;
+}
+
+/**
+ * Extracts a compact base64 visual anchor from the top 38% (question banner / header)
+ * of a grayscale frame so repeated updates to the same slide stay tied to one card.
+ */
+export function extractSlideAnchor(
+  grayscale: Uint8Array,
+  srcWidth: number,
+  srcHeight: number,
+): string {
+  const out = new Uint8Array(SLIDE_ANCHOR_WIDTH * SLIDE_ANCHOR_HEIGHT);
+  if (srcWidth <= 0 || srcHeight <= 0 || grayscale.length === 0) {
+    return bytesToBase64Pure(out);
+  }
+
+  const cropH = Math.max(1, Math.round(srcHeight * SLIDE_ANCHOR_TOP_FRACTION));
+  const scaleX = srcWidth / SLIDE_ANCHOR_WIDTH;
+  const scaleY = cropH / SLIDE_ANCHOR_HEIGHT;
+
+  for (let dy = 0; dy < SLIDE_ANCHOR_HEIGHT; dy++) {
+    let sy0 = Math.floor(dy * scaleY);
+    let sy1 = Math.floor((dy + 1) * scaleY);
+    if (sy1 <= sy0) sy1 = Math.min(cropH, sy0 + 1);
+    for (let dx = 0; dx < SLIDE_ANCHOR_WIDTH; dx++) {
+      let sx0 = Math.floor(dx * scaleX);
+      let sx1 = Math.floor((dx + 1) * scaleX);
+      if (sx1 <= sx0) sx1 = Math.min(srcWidth, sx0 + 1);
+      let sum = 0;
+      let count = 0;
+      for (let sy = sy0; sy < sy1; sy++) {
+        const rowOff = sy * srcWidth;
+        for (let sx = sx0; sx < sx1; sx++) {
+          const idx = rowOff + sx;
+          if (idx < grayscale.length) {
+            sum += grayscale[idx];
+            count++;
+          }
+        }
+      }
+      out[dy * SLIDE_ANCHOR_WIDTH + dx] = count > 0 ? Math.round(sum / count) : 0;
+    }
+  }
+
+  return bytesToBase64Pure(out);
+}
+
+/**
+ * Compares two slide anchors across 6 vertical strips, keeping the best 4 strips
+ * so an instructor's head/hand blocking part of the banner doesn't break same-slide matching,
+ * while horizontal edge gradients still detect different question text inside the same template.
+ */
+export function compareSlideAnchors(
+  anchorA: string | undefined,
+  anchorB: string | undefined,
+): SlideAnchorComparison | null {
+  if (!anchorA || !anchorB) return null;
+  const a = base64ToBytesPure(anchorA);
+  const b = base64ToBytesPure(anchorB);
+  const expected = SLIDE_ANCHOR_WIDTH * SLIDE_ANCHOR_HEIGHT;
+  if (!a || !b || a.length !== expected || b.length !== expected) {
+    return null;
+  }
+
+  const stripW = SLIDE_ANCHOR_WIDTH / ANCHOR_STRIPS;
+  const strips: Array<{ lum: number; edge: number; score: number }> = [];
+
+  for (let s = 0; s < ANCHOR_STRIPS; s++) {
+    const xStart = s * stripW;
+    const xEnd = xStart + stripW;
+    let lumSum = 0;
+    let lumCount = 0;
+    let edgeSum = 0;
+    let edgeActiveCount = 0;
+
+    for (let y = 0; y < SLIDE_ANCHOR_HEIGHT; y++) {
+      const rowOff = y * SLIDE_ANCHOR_WIDTH;
+      for (let x = xStart; x < xEnd; x++) {
+        const idx = rowOff + x;
+        lumSum += Math.abs(a[idx] - b[idx]);
+        lumCount++;
+        const hasDx = x + 1 < xEnd;
+        const hasDy = y + 1 < SLIDE_ANCHOR_HEIGHT;
+        if (hasDx || hasDy) {
+          const dxA = hasDx ? a[idx + 1] - a[idx] : 0;
+          const dxB = hasDx ? b[idx + 1] - b[idx] : 0;
+          const dyA = hasDy ? a[idx + SLIDE_ANCHOR_WIDTH] - a[idx] : 0;
+          const dyB = hasDy ? b[idx + SLIDE_ANCHOR_WIDTH] - b[idx] : 0;
+          if (
+            Math.abs(dxA) >= 6 ||
+            Math.abs(dxB) >= 6 ||
+            Math.abs(dyA) >= 6 ||
+            Math.abs(dyB) >= 6
+          ) {
+            edgeSum += (Math.abs(dxA - dxB) + Math.abs(dyA - dyB)) * 0.5;
+            edgeActiveCount++;
+          }
+        }
+      }
+    }
+
+    const lum = lumSum / (lumCount * 255);
+    const edge = edgeActiveCount >= 8 ? Math.min(1, edgeSum / (edgeActiveCount * 255)) : 0;
+    const score = 0.35 * lum + 0.65 * edge;
+    strips.push({ lum, edge, score });
+  }
+
+  strips.sort((x, y) => x.score - y.score);
+  const best = strips.slice(0, ANCHOR_BEST_STRIPS);
+  const stripDelta = best.reduce((acc, s) => acc + s.lum, 0) / best.length;
+  const edgeDelta = best.reduce((acc, s) => acc + s.edge, 0) / best.length;
+  const combined = best.reduce((acc, s) => acc + s.score, 0) / best.length;
+
+  return { stripDelta, edgeDelta, combined };
+}

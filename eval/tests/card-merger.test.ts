@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  findMatchingSlideCard,
   getLatestCard,
   mergeCardInPlace,
   shouldMergeIntoCard,
 } from '../../apps/extension/lib/card-merger';
+import {
+  compareSlideAnchors,
+  extractSlideAnchor,
+} from '../../apps/extension/entrypoints/offscreen/dedup';
 import type { StudyCard } from '../../apps/extension/lib/types';
 
 function makeCard(overrides: Partial<StudyCard> = {}): StudyCard {
@@ -198,5 +203,109 @@ describe('card-merger', () => {
     const c3 = makeCard({ id: 'c', capturedAt: 2000, timestampSec: 300 });
     expect(getLatestCard([])).toBeNull();
     expect(getLatestCard([c1, c2, c3])?.id).toBe('c');
+  });
+
+  it('extractSlideAnchor and compareSlideAnchors tolerate partial occlusion while catching new text', () => {
+    const w = 160;
+    const h = 90;
+    const buildSlide = (questionVariant: 'q1' | 'q2', occludeRight: boolean) => {
+      const gray = new Uint8Array(w * h).fill(24);
+      // Orange-ish top banner box (uniform brightness 160)
+      for (let y = 12; y < 30; y++) {
+        for (let x = 10; x < 140; x++) {
+          gray[y * w + x] = 160;
+        }
+      }
+      // Question text stripes inside the banner
+      if (questionVariant === 'q1') {
+        for (let x = 18; x < 110; x += 6) {
+          for (let y = 16; y < 24; y++) gray[y * w + x] = 30;
+        }
+      } else {
+        for (let x = 16; x < 130; x += 3) {
+          for (let y = 15; y < 27; y++) gray[y * w + x] = 15;
+        }
+      }
+      if (occludeRight) {
+        // Teacher walks onto right third of frame
+        for (let y = 0; y < h; y++) {
+          for (let x = 112; x < w; x++) gray[y * w + x] = 70;
+        }
+      }
+      return extractSlideAnchor(gray, w, h);
+    };
+
+    const q1 = buildSlide('q1', false);
+    const q1Occluded = buildSlide('q1', true);
+    const q2 = buildSlide('q2', false);
+
+    const sameCmp = compareSlideAnchors(q1, q1Occluded);
+    const diffCmp = compareSlideAnchors(q1, q2);
+    expect(sameCmp).not.toBeNull();
+    expect(diffCmp).not.toBeNull();
+    expect(sameCmp!.combined).toBeLessThan(0.05);
+    expect(diffCmp!.combined).toBeGreaterThan(sameCmp!.combined);
+    expect(diffCmp!.edgeDelta).toBeGreaterThan(0.08);
+  });
+
+  it('findMatchingSlideCard enforces 1 slide = 1 card across high diffScore, new questions, and revisited slides', () => {
+    const q1Card = makeCard({
+      id: 'slide-1',
+      capturedAt: 1000,
+      timestampSec: 100,
+      frameHash: 'h-q1-a',
+      category: 'math',
+      title: 'Vector Algebra Unit Vector',
+      problemStatement: 'If a unit vector a makes angle pi/3 with i, pi/4 with j and acute angle theta with k, find theta.',
+      markdown: '$$l = \\cos\\frac{\\pi}{3} = \\frac{1}{2}$$',
+      codeBlocks: [],
+      latexBlocks: ['l = \\cos\\frac{\\pi}{3} = \\frac{1}{2}'],
+    });
+
+    // Same Q1 slide even with high diffScore=0.60 (teacher walked + wrote 3 columns)
+    const q1Updated = makeCard({
+      id: 'tmp-2',
+      capturedAt: 2000,
+      timestampSec: 185,
+      frameHash: 'h-q1-b',
+      category: 'math',
+      title: 'Unit Vector Direction Cosines Solution',
+      problemStatement: 'If a unit vector a makes angle pi/3 with i, pi/4 with j and an acute angle theta with k, find the value of theta.',
+      markdown: '$$\\cos\\theta = \\frac{1}{2} \\implies \\theta = \\frac{\\pi}{3}$$',
+      codeBlocks: [],
+      latexBlocks: ['\\cos\\theta = \\frac{1}{2} \\implies \\theta = \\frac{\\pi}{3}'],
+    });
+    expect(findMatchingSlideCard([q1Card], q1Updated, 0.6)?.id).toBe('slide-1');
+
+    // Different Q2 slide (even sharing identical slideAnchor template!) -> MUST NOT merge into Q1
+    const q2Card = makeCard({
+      id: 'slide-2',
+      capturedAt: 3000,
+      timestampSec: 320,
+      frameHash: 'h-q2',
+      category: 'math',
+      title: 'Perpendicular Vectors Dot Product',
+      problemStatement: 'If a = 2i + lambda j + k and b = i - 2j + 3k are perpendicular, find lambda.',
+      markdown: '$$\\vec{a}\\cdot\\vec{b} = 0 \\implies \\lambda = \\frac{5}{2}$$',
+      codeBlocks: [],
+      latexBlocks: ['\\vec{a}\\cdot\\vec{b} = 0'],
+      slideAnchor: q1Card.slideAnchor,
+    });
+    expect(findMatchingSlideCard([q1Card], q2Card, 0.12)).toBeNull();
+
+    // Returning back to Q1 after Q2 was created -> finds & updates slide-1!
+    const q1Revisited = makeCard({
+      id: 'tmp-3',
+      capturedAt: 4000,
+      timestampSec: 400,
+      frameHash: 'h-q1-c',
+      category: 'math',
+      title: 'Vector Algebra Recap',
+      problemStatement: 'If a unit vector a makes angle pi/3 with i, pi/4 with j and acute angle theta with k, find theta.',
+      markdown: '**Final Answer:** $$\\theta = \\frac{\\pi}{3}$$',
+      codeBlocks: [],
+      latexBlocks: ['\\theta = \\frac{\\pi}{3}'],
+    });
+    expect(findMatchingSlideCard([q1Card, q2Card], q1Revisited, 0.55)?.id).toBe('slide-1');
   });
 });

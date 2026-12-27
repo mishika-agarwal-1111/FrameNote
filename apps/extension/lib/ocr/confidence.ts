@@ -29,6 +29,9 @@ const LATEX_CMD_RE =
 
 const RECURRENCE_OR_BIG_O_RE = /\b([OΘΩ]\s*\([^)\n]{1,32}\)|T\s*\(\s*n[^)\n]{0,24}\)|dp\s*\[[^\]\n]{1,32}\])/g;
 
+const MATH_VOCAB_RE =
+  /\b(vector\s+algebra|unit\s+vector|acute\s+angle|obtuse\s+angle|find\s+the\s+value|prove\s+that|direction\s+cosines?|dot\s+product|cross\s+product|perpendicular|collinear|coplanar|quadratic|determinant|eigenvalues?|eigenvectors?|derivative|differentiate|integrate|integration|trigonometry|trigonometric|parabola|ellipse|hyperbola|binomial\s+theorem|differential\s+equation|probability|sin\s*\^?\s*\d*\s*[a-zθ]|cos\s*\^?\s*\d*\s*[a-zθ]|tan\s*\^?\s*\d*\s*[a-zθ]|log\s*\(|theta|lambda)\b/gi;
+
 const DIAGRAM_ARROW_RE = /(-->|<->|<--|==>|\+---+|\|---+|[┌┐└┘│─├─└─▼▲►◄◇○●])/g;
 
 const DIAGRAM_KEYWORD_RE =
@@ -325,12 +328,14 @@ function classifyCategory(lines: string[], trimmedText: string): FrameContentCat
   const mathSymbols = countMatches(trimmedText, MATH_SYMBOL_RE);
   const latexCmds = countMatches(trimmedText, LATEX_CMD_RE);
   const recurrenceMatches = countMatches(trimmedText, RECURRENCE_OR_BIG_O_RE);
+  const mathVocabHits = countMatches(trimmedText, MATH_VOCAB_RE);
   const mathLineCount = nonEmptyLines.filter(isMathLine).length;
   const hasEquation = /\b[A-Za-z][A-Za-z0-9_()[\]]*\s*=\s*[^=;]+/.test(trimmedText) && !strongCodeTokens;
   const mathScore =
     mathSymbols * 2.2 +
     latexCmds * 2.5 +
     recurrenceMatches * 2.0 +
+    (strongCodeTokens === 0 ? Math.min(mathVocabHits, 4) * 2.0 : 0) +
     mathLineCount * 1.2 +
     (hasEquation ? 1.0 : 0);
 
@@ -363,7 +368,10 @@ function classifyCategory(lines: string[], trimmedText: string): FrameContentCat
     (totalWords >= 15 && avgWordsPerLine >= 4.5 ? 2.0 : 0);
 
   const strongCode = codeScore >= 4.5 || (strongCodeTokens >= 1 && codeLineCount >= 2);
-  const strongMath = mathScore >= 3.5 || (mathSymbols + latexCmds + recurrenceMatches >= 2);
+  const strongMath =
+    mathScore >= 3.5 ||
+    mathSymbols + latexCmds + recurrenceMatches >= 2 ||
+    (strongCodeTokens === 0 && mathVocabHits >= 2);
   const strongProse = (proseLines >= 2 || bulletLines >= 2) && nonCodeWords >= 12;
 
   if (strongCode && (strongMath || strongProse)) {

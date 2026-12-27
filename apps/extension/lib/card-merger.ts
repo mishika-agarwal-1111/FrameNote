@@ -1,3 +1,4 @@
+import { compareSlideAnchors } from '../entrypoints/offscreen/dedup';
 import type {
   AudioNoteSegment,
   CodeSnippet,
@@ -14,7 +15,12 @@ export interface CardMergeCandidate {
   latexBlocks: string[];
   rawOcrText: string;
   timestampSec: number;
+  slideAnchor?: string;
+  problemStatement?: string;
 }
+
+const ANCHOR_PRE_MATCH_MAX = 0.11;
+const ANCHOR_STRICT_MATCH_MAX = 0.085;
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'your', 'will',
@@ -23,7 +29,9 @@ const STOP_WORDS = new Set([
   'algorithm', 'implementation', 'solution', 'step', 'problem', 'frame',
 ]);
 
-function extractContentTokens(card: Pick<CardMergeCandidate, 'title' | 'markdown' | 'codeBlocks' | 'latexBlocks' | 'rawOcrText'>): Set<string> {
+function extractContentTokens(
+  card: Pick<CardMergeCandidate, 'title' | 'markdown' | 'codeBlocks' | 'latexBlocks' | 'rawOcrText'>,
+): Set<string> {
   const combined = [
     card.title,
     card.markdown,
@@ -40,6 +48,21 @@ function extractContentTokens(card: Pick<CardMergeCandidate, 'title' | 'markdown
     if (raw.length < 2) continue;
     if (STOP_WORDS.has(raw)) continue;
     tokens.add(raw);
+  }
+  return tokens;
+}
+
+function extractStatementTokens(statement: string): Set<string> {
+  const cleaned = statement
+    .toLowerCase()
+    .replace(/\\(?:vec|hat|text|mathbf|mathrm|left|right)\b/g, ' ')
+    .replace(/[{}$^_\\]/g, ' ');
+  const matches = cleaned.match(/[a-z0-9]+/g) ?? [];
+  const tokens = new Set<string>();
+  for (const t of matches) {
+    if (t.length === 1 && !/^\d$/.test(t)) continue;
+    if (STOP_WORDS.has(t)) continue;
+    tokens.add(t);
   }
   return tokens;
 }
@@ -69,6 +92,32 @@ function setOverlap(a: Set<string>, b: Set<string>): {
   const union = a.size + b.size - intersection;
   const jaccard = union > 0 ? intersection / union : 0;
   return { intersection, containment, jaccard };
+}
+
+function compareProblemStatements(
+  prevStatement: string | undefined,
+  nextStatement: string | undefined,
+): 'same' | 'different' | 'unknown' {
+  const a = prevStatement?.trim();
+  const b = nextStatement?.trim();
+  if (!a || !b) return 'unknown';
+
+  const normA = a.toLowerCase().replace(/\s+/g, ' ');
+  const normB = b.toLowerCase().replace(/\s+/g, ' ');
+  if (normA === normB) return 'same';
+
+  const tokensA = extractStatementTokens(a);
+  const tokensB = extractStatementTokens(b);
+  if (tokensA.size === 0 || tokensB.size === 0) return 'unknown';
+
+  const overlap = setOverlap(tokensA, tokensB);
+  if (overlap.jaccard >= 0.45 || (overlap.containment >= 0.6 && overlap.intersection >= 3)) {
+    return 'same';
+  }
+  if (overlap.jaccard < 0.25 && overlap.containment < 0.35) {
+    return 'different';
+  }
+  return 'unknown';
 }
 
 function areCategoryFamiliesCompatible(
@@ -102,24 +151,47 @@ function dedupeAudioNotes(
   return merged;
 }
 
+function sortCardsMostRecentFirst(cards: StudyCard[]): StudyCard[] {
+  return [...cards].sort((a, b) => {
+    if (b.capturedAt !== a.capturedAt) return b.capturedAt - a.capturedAt;
+    return b.timestampSec - a.timestampSec;
+  });
+}
+
 /**
  * Returns the most recently captured card (tie-breaking by highest video timestamp).
  */
 export function getLatestCard(cards: StudyCard[]): StudyCard | null {
   if (cards.length === 0) return null;
-  return cards.reduce((latest, current) => {
-    if (current.capturedAt > latest.capturedAt) return current;
-    if (current.capturedAt === latest.capturedAt && current.timestampSec > latest.timestampSec) {
-      return current;
-    }
-    return latest;
-  });
+  return sortCardsMostRecentFirst(cards)[0] ?? null;
 }
 
 /**
- * Determines whether a newly captured frame continues the previous card
- * (e.g. incremental live coding in the same method/file or adding steps to the
- * same math derivation) and should update that card in-place instead of creating a duplicate.
+ * Pre-Vision lookup: finds the existing non-edited card whose top-banner slide anchor
+ * best matches the incoming frame (tolerating partial instructor occlusion).
+ */
+export function findMatchingSlideCardByAnchor(
+  cards: StudyCard[],
+  slideAnchor: string | undefined,
+): StudyCard | null {
+  if (!slideAnchor) return null;
+  let bestCard: StudyCard | null = null;
+  let bestScore = Infinity;
+
+  for (const card of sortCardsMostRecentFirst(cards)) {
+    if (card.provenance === 'edited' || !card.slideAnchor) continue;
+    const cmp = compareSlideAnchors(card.slideAnchor, slideAnchor);
+    if (cmp && cmp.combined <= ANCHOR_PRE_MATCH_MAX && cmp.combined < bestScore) {
+      bestScore = cmp.combined;
+      bestCard = card;
+    }
+  }
+
+  return bestCard;
+}
+
+/**
+ * Determines whether a newly captured frame continues the given card.
  */
 export function shouldMergeIntoCard(
   prev: StudyCard,
@@ -133,6 +205,21 @@ export function shouldMergeIntoCard(
 
   // Exact duplicate frame always merges in-place.
   if (prev.frameHash && prev.frameHash === next.frameHash) {
+    return true;
+  }
+
+  // Semantic problemStatement comparison takes priority over raw pixel diff.
+  const statementMatch = compareProblemStatements(prev.problemStatement, next.problemStatement);
+  if (statementMatch === 'same') {
+    return true;
+  }
+  if (statementMatch === 'different') {
+    return false;
+  }
+
+  // Visual top-banner slide anchor catches same slide even when instructor walks/writes across full frame.
+  const anchorCmp = compareSlideAnchors(prev.slideAnchor, next.slideAnchor);
+  if (anchorCmp && anchorCmp.combined <= ANCHOR_STRICT_MATCH_MAX) {
     return true;
   }
 
@@ -191,8 +278,64 @@ export function shouldMergeIntoCard(
 }
 
 /**
- * Merges a newer snapshot into an existing card while preserving its identity
- * and any attached Hinglish audio notes.
+ * Scans ALL non-edited cards in the session (most recent first) to enforce
+ * 1 slide = 1 card, even if the instructor walks across the frame or revisits an earlier slide.
+ */
+export function findMatchingSlideCard(
+  cards: StudyCard[],
+  next: CardMergeCandidate,
+  diffScore?: number,
+): StudyCard | null {
+  const ordered = sortCardsMostRecentFirst(cards).filter(
+    (card) => card.provenance !== 'edited',
+  );
+  if (ordered.length === 0) return null;
+
+  // 1. Exact frameHash match
+  if (next.frameHash) {
+    const exact = ordered.find((card) => card.frameHash === next.frameHash);
+    if (exact) return exact;
+  }
+
+  // 2. Semantic problemStatement match across entire session (ignores raw diffScore)
+  if (next.problemStatement?.trim()) {
+    const semanticMatch = ordered.find(
+      (card) => compareProblemStatements(card.problemStatement, next.problemStatement) === 'same',
+    );
+    if (semanticMatch) return semanticMatch;
+  }
+
+  // 3. Visual slide anchor match across entire session (unless problemStatement explicitly contradicts)
+  if (next.slideAnchor) {
+    let bestAnchorCard: StudyCard | null = null;
+    let bestAnchorScore = Infinity;
+    for (const card of ordered) {
+      if (!card.slideAnchor) continue;
+      if (compareProblemStatements(card.problemStatement, next.problemStatement) === 'different') {
+        continue;
+      }
+      const cmp = compareSlideAnchors(card.slideAnchor, next.slideAnchor);
+      if (cmp && cmp.combined <= ANCHOR_STRICT_MATCH_MAX && cmp.combined < bestAnchorScore) {
+        bestAnchorScore = cmp.combined;
+        bestAnchorCard = card;
+      }
+    }
+    if (bestAnchorCard) return bestAnchorCard;
+  }
+
+  // 4. Fallback token/category/title continuation check across cards
+  for (const card of ordered) {
+    if (shouldMergeIntoCard(card, next, diffScore)) {
+      return card;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Merges a newer snapshot into an existing card while preserving its identity,
+ * slide anchor, problem statement, and any attached Hinglish audio notes.
  */
 export function mergeCardInPlace(prev: StudyCard, next: StudyCard): StudyCard {
   return {
@@ -215,5 +358,7 @@ export function mergeCardInPlace(prev: StudyCard, next: StudyCard): StudyCard {
     audioNotes: dedupeAudioNotes(prev.audioNotes, next.audioNotes),
     rawOcrText: next.rawOcrText,
     darkModeInverted: next.darkModeInverted,
+    slideAnchor: next.slideAnchor || prev.slideAnchor,
+    problemStatement: next.problemStatement || prev.problemStatement,
   };
 }

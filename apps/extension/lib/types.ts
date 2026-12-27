@@ -59,6 +59,8 @@ export interface StudyCard {
   audioNotes: AudioNoteSegment[];
   rawOcrText: string;
   darkModeInverted: boolean;
+  slideAnchor?: string;
+  problemStatement?: string;
 }
 
 export interface StudySession {
@@ -113,6 +115,7 @@ export interface VisionRequest {
   rawOcrText?: string;
   ocrConfidence?: number;
   bypassCache?: boolean;
+  categoryHint?: FrameContentCategory;
 }
 
 export interface VisionResponse {
@@ -126,6 +129,7 @@ export interface VisionResponse {
   cached: boolean;
   model: string;
   source: 'cloudflare-ai' | 'demo-fixture';
+  problemStatement?: string;
 }
 
 export interface TranscribeRequest {
@@ -166,6 +170,7 @@ export interface OffscreenProcessResult {
   frameHash?: string;
   width?: number;
   height?: number;
+  slideAnchor?: string;
 }
 
 export interface CaptureStatus {
@@ -210,6 +215,7 @@ export type ExtensionMessage =
       source: CaptureSource;
       videoTitle: string;
       videoUrl: string;
+      slideAnchor?: string;
     }
   | { type: 'CAPTURE_TICK'; status: CaptureStatus };
 

@@ -23,6 +23,7 @@ const VALID_CATEGORIES = new Set<FrameContentCategory>([
 interface ParsedVisionPayload {
   title?: unknown;
   category?: unknown;
+  problemStatement?: unknown;
   markdown?: unknown;
   codeBlocks?: unknown;
   latexBlocks?: unknown;
@@ -51,6 +52,7 @@ function buildUserPrompt(): string {
     '{',
     '  "title": "concise descriptive title (3-8 words)",',
     '  "category": "code" | "math" | "slide" | "diagram" | "mixed",',
+    '  "problemStatement": "exact verbatim question/problem statement printed or written on the slide (empty string if pure code with no question)",',
     '  "markdown": "verbatim Markdown transcription using fenced ```lang blocks for code and $$...$$ / $...$ KaTeX LaTeX for math",',
     '  "codeBlocks": [{ "language": "java", "code": "..." }],',
     '  "latexBlocks": ["raw latex expression without $$ delimiters"],',
@@ -59,12 +61,20 @@ function buildUserPrompt(): string {
     'STRICT VERBATIM RULES:',
     '1. IGNORE non-content UI chrome: IDE menu bars (File Edit Source Refactor...), Package Explorer / file trees / sidebars, editor line numbers, console/status bars, OS title bars, instructor body/hands, YouTube watermarks/SUBSCRIBE badges, timestamps, and Next buttons.',
     '2. IF CODE / IDE FRAME: Transcribe EVERY visible line of source code from the active editor pane VERBATIM with exact spelling, types, operators, comments, and indentation inside BOTH a fenced ```<lang> block in "markdown" AND "codeBlocks". Identify the exact language (java, python, cpp, typescript, javascript, etc.). NEVER write a prose-only summary like "The provided code implements..." without transcribing the actual visible code lines!',
-    '3. IF MATH / CHALKBOARD / IPAD FRAME: Scan top-to-bottom, column-by-column (left -> middle -> right). Transcribe the EXACT problem statement AND EVERY SINGLE handwritten equation/step shown on screen verbatim in valid KaTeX LaTeX ($$...$$ display, $...$ inline) for all symbols (e.g., \\\\vec{a}, \\\\hat{i}, \\\\hat{j}, \\\\hat{k}, \\\\frac{\\\\pi}{3}, \\\\theta, \\\\cos^2\\\\theta, \\\\sqrt{2}, \\\\pm, \\\\implies, \\\\lambda, \\\\cdot). End with the EXACT final answer written on the board — NEVER substitute an alternate derivation or different answer.',
+    '3. IF MATH / CHALKBOARD / IPAD FRAME: Scan top-to-bottom, column-by-column (left -> middle -> right). Use algebraic consistency to carefully disambiguate messy handwritten strokes (e.g. \\\\vec{a}, \\\\hat{i}, \\\\hat{j}, \\\\hat{k}, \\\\theta vs 0, l vs 1, \\\\pm, \\\\sqrt{}, \\\\frac{\\\\pi}{3}, \\\\cos^2\\\\theta, \\\\implies). Format "markdown" cleanly with:',
+    '   - **Question:** exact problem statement (using inline $...$ LaTeX)',
+    '   - **Solution:** numbered step-by-step derivation matching EVERY column on screen verbatim using $$...$$ display LaTeX',
+    '   - **Final Answer:** the exact final answer shown on the board',
+    '   Keep "problemStatement" verbatim from the slide question banner so updates to the same slide stay identical.',
     '4. JSON ESCAPING: Double-escape EVERY LaTeX backslash inside JSON strings (write "\\\\vec{a}", "\\\\frac{1}{2}", "\\\\theta", "\\\\right)", NOT "\\vec{a}", "\\frac{1}{2}", "\\theta", "\\right)").',
     '5. If no code is visible, set "codeBlocks": []. If no math is visible, set "latexBlocks": [].',
   ]
     .join('\n')
     .trim();
+}
+
+function stripThinkingBlocks(text: string): string {
+  return text.replace(/<thought>[\s\S]*?<\/thought>/gi, '').trim();
 }
 
 function extractTextFromAiResult(result: unknown): string {
@@ -242,12 +252,13 @@ function unescapeLooseJsonString(value: string): string {
  * (e.g. truncated output) so raw JSON scaffolding never leaks into card markdown.
  */
 function extractPartialJsonFields(raw: string): ParsedVisionPayload | null {
-  if (!/"(?:title|markdown|category|latexBlocks|codeBlocks)"\s*:/.test(raw)) {
+  if (!/"(?:title|markdown|category|problemStatement|latexBlocks|codeBlocks)"\s*:/.test(raw)) {
     return null;
   }
 
   const titleMatch = raw.match(/"title"\s*:\s*"((?:\\.|[^"\\])*)"/);
   const categoryMatch = raw.match(/"category"\s*:\s*"((?:\\.|[^"\\])*)"/);
+  const problemMatch = raw.match(/"problemStatement"\s*:\s*"((?:\\.|[^"\\])*)"/);
   const confidenceMatch = raw.match(/"confidence"\s*:\s*(\d{1,3})/);
 
   // Capture markdown even if truncated before its closing quote.
@@ -282,12 +293,13 @@ function extractPartialJsonFields(raw: string): ParsedVisionPayload | null {
 
   const title = titleMatch ? unescapeLooseJsonString(titleMatch[1]) : undefined;
   const category = categoryMatch ? unescapeLooseJsonString(categoryMatch[1]) : undefined;
+  const problemStatement = problemMatch ? unescapeLooseJsonString(problemMatch[1]) : undefined;
   const markdown = markdownMatch
     ? unescapeLooseJsonString(markdownMatch[1].replace(/[",}\s]+$/, ''))
     : undefined;
   const confidence = confidenceMatch ? Number(confidenceMatch[1]) : undefined;
 
-  return { title, category, markdown, codeBlocks, latexBlocks, confidence };
+  return { title, category, problemStatement, markdown, codeBlocks, latexBlocks, confidence };
 }
 
 function extractJsonObject(raw: string): ParsedVisionPayload | null {
@@ -403,10 +415,11 @@ function buildModelCascade(preferredModel?: string): string[] {
 }
 
 function parseVisionModelText(
-  text: string,
+  rawText: string,
   frameHash: string,
   model: string,
 ): VisionResponse {
+  const text = stripThinkingBlocks(rawText);
   const parsed = extractJsonObject(text);
 
   if (parsed) {
@@ -417,6 +430,10 @@ function parseVisionModelText(
     const codeBlocks = normalizeCodeBlocks(parsed.codeBlocks, markdown);
     const latexBlocks = normalizeLatexBlocks(parsed.latexBlocks, markdown);
     const category = normalizeCategory(parsed.category, codeBlocks, latexBlocks);
+    const problemStatement =
+      typeof parsed.problemStatement === 'string' && parsed.problemStatement.trim()
+        ? parsed.problemStatement.trim().slice(0, 500)
+        : undefined;
 
     // Ensure code blocks are visibly rendered inside markdown if the model omitted fences.
     if (codeBlocks.length > 0 && !markdown.includes('```')) {
@@ -446,6 +463,7 @@ function parseVisionModelText(
       cached: false,
       model,
       source: 'cloudflare-ai',
+      problemStatement,
     };
   }
 
@@ -481,10 +499,12 @@ async function runSingleVisionModel(
   model: string,
   cleanedBase64: string,
   mimeType: string,
+  categoryHint: FrameContentCategory | undefined,
   ai: Ai,
 ): Promise<unknown> {
   const systemPrompt = buildSystemPrompt();
   const userPrompt = buildUserPrompt();
+  const isMathHint = categoryHint === 'math';
 
   if (model === '@cf/meta/llama-3.2-11b-vision-instruct') {
     const bytes = base64ToBytes(cleanedBase64);
@@ -508,12 +528,12 @@ async function runSingleVisionModel(
         ],
       },
     ],
-    max_tokens: 2048,
+    max_tokens: isMathHint ? 3200 : 2048,
     temperature: 0.1,
   };
 
   if (model === '@cf/google/gemma-4-26b-a4b-it') {
-    payload.chat_template_kwargs = { enable_thinking: false };
+    payload.chat_template_kwargs = { enable_thinking: isMathHint };
   }
 
   return ai.run(model as keyof AiModels, payload as never);
@@ -540,7 +560,13 @@ export async function analyzeFrameVision(
 
   for (const model of cascade) {
     try {
-      const rawResult = await runSingleVisionModel(model, cleanedBase64, mimeType, env.AI);
+      const rawResult = await runSingleVisionModel(
+        model,
+        cleanedBase64,
+        mimeType,
+        req.categoryHint,
+        env.AI,
+      );
       const text = extractTextFromAiResult(rawResult).trim();
       if (!text) {
         continue;

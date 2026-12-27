@@ -304,6 +304,7 @@ async function executeCaptureCycle(options: {
       source: videoState.source,
       videoTitle: videoState.title,
       videoUrl: videoState.url,
+      slideAnchor: result.slideAnchor,
     });
   }
 

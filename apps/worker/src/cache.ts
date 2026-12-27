@@ -21,6 +21,7 @@ export interface VisionRequest {
   rawOcrText?: string;
   ocrConfidence?: number;
   bypassCache?: boolean;
+  categoryHint?: FrameContentCategory;
 }
 
 export interface VisionResponse {
@@ -34,6 +35,7 @@ export interface VisionResponse {
   cached: boolean;
   model: string;
   source: 'cloudflare-ai' | 'demo-fixture';
+  problemStatement?: string;
 }
 
 export interface TranscribeRequest {
@@ -394,7 +396,7 @@ function getEdgeCache(): Cache | null {
 }
 
 function makeEdgeCacheKey(namespace: 'vision' | 'audio', hash: string): Request {
-  return new Request(`https://cache.framenote.internal/v3/${namespace}/${encodeURIComponent(hash)}`);
+  return new Request(`https://cache.framenote.internal/v4/${namespace}/${encodeURIComponent(hash)}`);
 }
 
 /**

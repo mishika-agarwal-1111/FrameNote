@@ -105,6 +105,16 @@ export async function handleWorkerRequest(
       );
     }
 
+    const rawCategoryHint = body.categoryHint;
+    const categoryHint =
+      rawCategoryHint === 'code' ||
+      rawCategoryHint === 'math' ||
+      rawCategoryHint === 'slide' ||
+      rawCategoryHint === 'diagram' ||
+      rawCategoryHint === 'mixed'
+        ? rawCategoryHint
+        : undefined;
+
     const visionReq: VisionRequest = {
       imageBase64,
       mimeType: typeof body.mimeType === 'string' && body.mimeType.trim() ? body.mimeType.trim() : 'image/png',
@@ -113,6 +123,7 @@ export async function handleWorkerRequest(
       rawOcrText: typeof body.rawOcrText === 'string' ? body.rawOcrText : undefined,
       ocrConfidence: typeof body.ocrConfidence === 'number' ? body.ocrConfidence : undefined,
       bypassCache,
+      categoryHint,
     };
 
     try {

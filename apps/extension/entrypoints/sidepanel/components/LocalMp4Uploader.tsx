@@ -30,6 +30,7 @@ import type {
 } from '../../../lib/types';
 import {
   downsampleToGrayscale,
+  extractSlideAnchor,
   FrameDeduplicator,
 } from '../../offscreen/dedup';
 
@@ -179,6 +180,22 @@ export const LocalMp4Uploader = forwardRef<
           confidenceThreshold: settings.visionConfidenceThreshold,
         });
 
+        let slideAnchor: string | undefined;
+        try {
+          const anchorCanvas = document.createElement('canvas');
+          anchorCanvas.width = 160;
+          anchorCanvas.height = 90;
+          const anchorCtx = anchorCanvas.getContext('2d', { willReadFrequently: true });
+          if (anchorCtx) {
+            anchorCtx.drawImage(fullCanvas, 0, 0, 160, 90);
+            const anchorData = anchorCtx.getImageData(0, 0, 160, 90);
+            const gray = downsampleToGrayscale(anchorData.data, 160, 90, 160, 90);
+            slideAnchor = extractSlideAnchor(gray, 160, 90);
+          }
+        } catch {
+          // Optional visual anchor
+        }
+
         const card: StudyCard = {
           id: makeCardId(),
           sessionId,
@@ -199,6 +216,7 @@ export const LocalMp4Uploader = forwardRef<
           audioNotes: [],
           rawOcrText: ocr.rawText,
           darkModeInverted: ocr.darkModeInverted,
+          slideAnchor,
         };
 
         onKeyframeCreated(card);
@@ -214,6 +232,7 @@ export const LocalMp4Uploader = forwardRef<
                 timestampSec,
                 rawOcrText: ocr.rawText,
                 ocrConfidence: ocr.averageConfidence,
+                categoryHint: ocr.category,
               },
               settings,
             );
@@ -228,6 +247,7 @@ export const LocalMp4Uploader = forwardRef<
               codeBlocks: Array.isArray(res.codeBlocks) ? res.codeBlocks : [],
               latexBlocks: Array.isArray(res.latexBlocks) ? res.latexBlocks : [],
               ocrConfidence: res.confidence,
+              problemStatement: res.problemStatement || card.problemStatement,
             });
           } catch (err) {
             onKeyframeUpdated({

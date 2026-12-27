@@ -175,4 +175,14 @@ describe('scoreAndStructureOcr', () => {
     expect(res.formattedMarkdown).not.toContain('<terminated>');
     expect(res.formattedMarkdown).not.toContain('SUBSCRIBE');
   });
+
+  it('classifies printed math question slides with dropped chalk symbols as math and escalates to Vision', () => {
+    const mathSlide =
+      'VECTOR ALGEBRA If a unit vector makes angle with and an acute angle with k then find the value of';
+    const words = mathSlide.split(/\s+/).map((t) => ({ text: t, confidence: 76 }));
+    const res = scoreAndStructureOcr(mathSlide, words, 65);
+
+    expect(res.category).toBe('math');
+    expect(res.needsVisionReview).toBe(true);
+  });
 });

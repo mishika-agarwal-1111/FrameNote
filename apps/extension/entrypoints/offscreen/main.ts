@@ -4,9 +4,9 @@ import type {
   VideoRect,
 } from '../../lib/types';
 import {
-  DEFAULT_DEDUP_CONFIG,
   FrameDeduplicator,
   downsampleToGrayscale,
+  extractSlideAnchor,
 } from './dedup';
 
 const SAMPLE_WIDTH = 160;
@@ -199,6 +199,7 @@ async function processFrame(
     const croppedDataUrl = cropCanvas.toDataURL('image/jpeg', FULL_JPEG_QUALITY);
     const thumbnailDataUrl = renderThumbnailDataUrl(sw, sh);
     const frameHash = await sha256Hex(dataUrlToBytes(croppedDataUrl));
+    const slideAnchor = extractSlideAnchor(grayscale, SAMPLE_WIDTH, SAMPLE_HEIGHT);
 
     return {
       status: 'locked',
@@ -208,6 +209,7 @@ async function processFrame(
       frameHash,
       width: sw,
       height: sh,
+      slideAnchor,
     };
   } finally {
     frame.dispose();
