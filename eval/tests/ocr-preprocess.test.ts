@@ -185,4 +185,27 @@ describe('scoreAndStructureOcr', () => {
     expect(res.category).toBe('math');
     expect(res.needsVisionReview).toBe(true);
   });
+
+  it('strips sequential IDE gutter line numbers from local OCR code blocks', () => {
+    const ocrText = [
+      '14 private static void mergeSort(int[] arr) {',
+      '15   int n = arr.length;',
+      '16   if (n < 2) {',
+      '17     return;',
+      '18   }',
+      '19   int mid = n / 2;',
+      '20   int[] left = new int[mid];',
+      '21 }',
+    ].join('\n');
+
+    const words = ocrText.split(/\s+/).map((t) => ({ text: t, confidence: 88 }));
+    const res = scoreAndStructureOcr(ocrText, words, 65);
+
+    expect(res.category).toBe('code');
+    expect(res.codeBlocks.length).toBeGreaterThan(0);
+    expect(res.codeBlocks[0].code).not.toMatch(/^\s*(?:14|15|16|17|18|19|20|21)\b/m);
+    expect(res.codeBlocks[0].code).toContain('private static void mergeSort(int[] arr) {');
+    expect(res.codeBlocks[0].code).toContain('    return;');
+    expect(res.formattedMarkdown).not.toContain('14 private static');
+  });
 });

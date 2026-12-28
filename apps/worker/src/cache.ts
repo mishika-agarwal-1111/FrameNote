@@ -396,7 +396,7 @@ function getEdgeCache(): Cache | null {
 }
 
 function makeEdgeCacheKey(namespace: 'vision' | 'audio', hash: string): Request {
-  return new Request(`https://cache.framenote.internal/v4/${namespace}/${encodeURIComponent(hash)}`);
+  return new Request(`https://cache.framenote.internal/v5/${namespace}/${encodeURIComponent(hash)}`);
 }
 
 /**

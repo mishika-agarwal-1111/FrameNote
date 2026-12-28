@@ -1,3 +1,4 @@
+import { stripEditorLineNumbers } from '../code-sanitizer';
 import type { CodeSnippet, FrameContentCategory } from '../types';
 
 export interface OcrWord {
@@ -409,7 +410,7 @@ function classifyCategory(lines: string[], trimmedText: string): FrameContentCat
 
 function extractCodeBlocks(lines: string[], category: FrameContentCategory): CodeSnippet[] {
   if (category === 'code') {
-    const code = stripOuterCodeFences(lines.join('\n')).trim();
+    const code = stripEditorLineNumbers(stripOuterCodeFences(lines.join('\n')).trim());
     if (!code) {
       return [];
     }
@@ -432,7 +433,7 @@ function extractCodeBlocks(lines: string[], category: FrameContentCategory): Cod
     }
     const nonEmptyCount = buffer.filter((line) => line.trim().length > 0).length;
     if (nonEmptyCount > 0) {
-      const code = stripOuterCodeFences(buffer.join('\n')).trim();
+      const code = stripEditorLineNumbers(stripOuterCodeFences(buffer.join('\n')).trim());
       if (code.length > 0) {
         blocks.push({ language: inferCodeLanguage(code), code });
       }
@@ -500,7 +501,7 @@ function buildFormattedMarkdown(
   if (category === 'code') {
     const snippet = codeBlocks[0];
     if (!snippet) {
-      return `\`\`\`text\n${trimmedFull}\n\`\`\``;
+      return `\`\`\`text\n${stripEditorLineNumbers(trimmedFull)}\n\`\`\``;
     }
     return `\`\`\`${snippet.language}\n${snippet.code}\n\`\`\``;
   }
@@ -531,7 +532,7 @@ function buildFormattedMarkdown(
         codeBuffer.pop();
       }
       if (codeBuffer.length > 0) {
-        const code = stripOuterCodeFences(codeBuffer.join('\n')).trim();
+        const code = stripEditorLineNumbers(stripOuterCodeFences(codeBuffer.join('\n')).trim());
         if (code) {
           out.push(`\`\`\`${inferCodeLanguage(code)}\n${code}\n\`\`\``);
         }

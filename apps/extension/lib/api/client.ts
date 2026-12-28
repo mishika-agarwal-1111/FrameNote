@@ -1,3 +1,7 @@
+import {
+  sanitizeMarkdownCodeBlocks,
+  stripEditorLineNumbers,
+} from '../code-sanitizer';
 import type {
   FrameNoteSettings,
   HealthResponse,
@@ -10,6 +14,19 @@ import { DEMO_AUDIO_FIXTURES, DEMO_VISION_FIXTURES } from './demo-fixtures';
 
 const visionCache = new Map<string, VisionResponse>();
 const audioCache = new Map<string, TranscribeResponse>();
+
+function sanitizeVisionResponse(res: VisionResponse): VisionResponse {
+  return {
+    ...res,
+    markdown: res.markdown ? sanitizeMarkdownCodeBlocks(res.markdown) : res.markdown,
+    codeBlocks: Array.isArray(res.codeBlocks)
+      ? res.codeBlocks.map((block) => ({
+          ...block,
+          code: block.code ? stripEditorLineNumbers(block.code) : block.code,
+        }))
+      : [],
+  };
+}
 
 function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
@@ -60,7 +77,7 @@ export async function analyzeFrameWithVision(
   if (!req.bypassCache) {
     const cached = visionCache.get(req.frameHash);
     if (cached) {
-      return structuredClone({ ...cached, cached: true });
+      return sanitizeVisionResponse(structuredClone({ ...cached, cached: true }));
     }
   }
 
@@ -76,7 +93,7 @@ export async function analyzeFrameWithVision(
       throw new Error(await readErrorMessage(response));
     }
 
-    const result = (await response.json()) as VisionResponse;
+    const result = sanitizeVisionResponse((await response.json()) as VisionResponse);
     visionCache.set(req.frameHash, structuredClone(result));
     return result;
   } catch (err) {

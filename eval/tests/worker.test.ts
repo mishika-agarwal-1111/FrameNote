@@ -6,6 +6,7 @@ import {
 } from '../../apps/worker/src/cache';
 import {
   analyzeFrameVision,
+  stripEditorLineNumbers,
   VISION_FALLBACK_MODELS,
   VISION_MODEL,
 } from '../../apps/worker/src/vision';
@@ -489,5 +490,78 @@ describe('Cloudflare Worker API', () => {
     expect(res.problemStatement).toContain('unit vector');
     expect(res.markdown).not.toContain('<thought>');
     expect(res.markdown).toContain('\\theta = \\frac{\\pi}{3}');
+  });
+
+  it('strips IDE gutter line numbers from Vision AI markdown and codeBlocks while preserving indentation', async () => {
+    const gutterJava = [
+      '17    System.out.println("\\nAfter:");',
+      '18    printArray(numbers);',
+      '19 }',
+      '20}',
+      '21',
+      '22',
+      '23 private static void mergeSort(int[] inputArray) {',
+      '24   int inputLength = inputArray.length;',
+      '25',
+      '26   if (inputLength < 2) {',
+      '27     return;',
+      '28   }',
+      '29 }',
+      '30',
+      '31   int midIndex = inputLength / 2;',
+      '32   int[] leftHalf = new int[midIndex];',
+      '33   int[] rightHalf = new int[inputLength - midIndex];',
+    ].join('\n');
+
+    const mockAi = {
+      run: vi.fn(async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                title: 'Java MergeSort Implementation',
+                category: 'code',
+                markdown: `\`\`\`java\n${gutterJava}\n\`\`\``,
+                codeBlocks: [{ language: 'java', code: gutterJava }],
+                latexBlocks: [],
+                confidence: 100,
+              }),
+            },
+          },
+        ],
+      })),
+    } as unknown as Env['AI'];
+
+    const res = await analyzeFrameVision(
+      {
+        imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        mimeType: 'image/jpeg',
+        frameHash: '8888888888888888888888888888888888888888888888888888888888888888',
+        categoryHint: 'code',
+      },
+      { AI: mockAi },
+    );
+
+    const cleaned = res.codeBlocks[0].code;
+    expect(cleaned).not.toMatch(/^\s*(?:17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33)\b/m);
+    expect(cleaned).toContain('\n}\n');
+    expect(cleaned).toContain('private static void mergeSort(int[] inputArray) {');
+    expect(cleaned).toContain('  int inputLength = inputArray.length;');
+    expect(cleaned).toContain('    return;');
+    expect(res.markdown).toContain('private static void mergeSort(int[] inputArray) {');
+    expect(res.markdown).not.toContain('20}');
+    expect(res.markdown).not.toContain('23 private static');
+  });
+
+  it('leaves ordinary source code without gutter line numbers untouched', () => {
+    const cleanCode = [
+      'const nums = [1, 2, 3, 4];',
+      'const target = 10;',
+      'for (let i = 0; i < nums.length; i++) {',
+      '  if (nums[i] === target) return i;',
+      '}',
+    ].join('\n');
+
+    expect(stripEditorLineNumbers(cleanCode)).toBe(cleanCode);
   });
 });

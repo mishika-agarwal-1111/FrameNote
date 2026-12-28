@@ -60,7 +60,7 @@ function buildUserPrompt(): string {
     '}',
     'STRICT VERBATIM RULES:',
     '1. IGNORE non-content UI chrome: IDE menu bars (File Edit Source Refactor...), Package Explorer / file trees / sidebars, editor line numbers, console/status bars, OS title bars, instructor body/hands, YouTube watermarks/SUBSCRIBE badges, timestamps, and Next buttons.',
-    '2. IF CODE / IDE FRAME: Transcribe EVERY visible line of source code from the active editor pane VERBATIM with exact spelling, types, operators, comments, and indentation inside BOTH a fenced ```<lang> block in "markdown" AND "codeBlocks". Identify the exact language (java, python, cpp, typescript, javascript, etc.). NEVER write a prose-only summary like "The provided code implements..." without transcribing the actual visible code lines!',
+    '2. IF CODE / IDE FRAME: Transcribe EVERY visible line of source code from the active editor pane VERBATIM with exact spelling, types, operators, comments, and indentation inside BOTH a fenced ```<lang> block in "markdown" AND "codeBlocks". Identify the exact language (java, python, cpp, typescript, javascript, etc.). NEVER include IDE gutter line numbers (e.g. 17, 18, 23) at the start of any line — output ONLY clean, runnable source code with preserved indentation. ONLY transcribe lines physically visible in the pixels of the image — NEVER invent, prepend, or autocomplete lines scrolled off-screen from memory. Preserve the exact opening/closing brace `{` `}` structure visible on screen — never add an extra closing `}` that is not printed in the editor. NEVER write a prose-only summary like "The provided code implements..." without transcribing the actual visible code lines!',
     '3. IF MATH / CHALKBOARD / IPAD FRAME: Scan top-to-bottom, column-by-column (left -> middle -> right). Use algebraic consistency to carefully disambiguate messy handwritten strokes (e.g. \\\\vec{a}, \\\\hat{i}, \\\\hat{j}, \\\\hat{k}, \\\\theta vs 0, l vs 1, \\\\pm, \\\\sqrt{}, \\\\frac{\\\\pi}{3}, \\\\cos^2\\\\theta, \\\\implies). Format "markdown" cleanly with:',
     '   - **Question:** exact problem statement (using inline $...$ LaTeX)',
     '   - **Solution:** numbered step-by-step derivation matching EVERY column on screen verbatim using $$...$$ display LaTeX',
@@ -365,13 +365,136 @@ function normalizeCategory(value: unknown, codeBlocks: CodeSnippet[], latexBlock
   return 'slide';
 }
 
+const GUTTER_LINE_RE = /^(\s*)(\d{1,5})([ \t]*[|:])?(.*)$/;
+
+interface ParsedGutterLine {
+  raw: string;
+  matched: boolean;
+  lineNum: number | null;
+  rest: string;
+}
+
+/**
+ * Strips sequential IDE gutter line numbers (e.g. "17   System.out.println(...)",
+ * "20}", or blank numbered lines like "21") from transcribed source code while
+ * preserving relative indentation and leaving ordinary code untouched.
+ */
+export function stripEditorLineNumbers(code: string): string {
+  const normalized = code.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const rawLines = normalized.split('\n');
+  if (rawLines.length < 3) {
+    return code;
+  }
+
+  let nonEmptyCount = 0;
+  const matchedNums: number[] = [];
+  const parsed: ParsedGutterLine[] = rawLines.map((raw) => {
+    if (raw.trim().length > 0) {
+      nonEmptyCount += 1;
+    }
+
+    const match = GUTTER_LINE_RE.exec(raw);
+    if (!match) {
+      return { raw, matched: false, lineNum: null, rest: raw };
+    }
+
+    const numStr = match[2];
+    const delim = match[3];
+    const rest = match[4];
+
+    const isCandidate =
+      rest.trim() === '' ||
+      Boolean(delim) ||
+      /^[ \t]/.test(rest) ||
+      /^[{}()[\];/#*]/.test(rest);
+
+    if (!isCandidate) {
+      return { raw, matched: false, lineNum: null, rest: raw };
+    }
+
+    const lineNum = Number.parseInt(numStr, 10);
+    if (!Number.isFinite(lineNum)) {
+      return { raw, matched: false, lineNum: null, rest: raw };
+    }
+
+    matchedNums.push(lineNum);
+    return { raw, matched: true, lineNum, rest };
+  });
+
+  if (nonEmptyCount === 0 || matchedNums.length < 3) {
+    return code;
+  }
+
+  if (matchedNums.length / nonEmptyCount < 0.6) {
+    return code;
+  }
+
+  let sequentialPairs = 0;
+  const totalPairs = matchedNums.length - 1;
+  for (let i = 0; i < totalPairs; i += 1) {
+    const step = matchedNums[i + 1] - matchedNums[i];
+    if (step >= 1 && step <= 5) {
+      sequentialPairs += 1;
+    }
+  }
+
+  if (totalPairs === 0 || sequentialPairs / totalPairs < 0.7) {
+    return code;
+  }
+
+  const strippedLines = parsed.map((entry) => {
+    if (!entry.matched) {
+      return entry.raw;
+    }
+    if (entry.rest.trim() === '') {
+      return '';
+    }
+    return entry.rest.replace(/^[ \t]/, '');
+  });
+
+  let minIndent = Infinity;
+  for (const line of strippedLines) {
+    if (line.trim().length === 0) continue;
+    const indentMatch = /^([ ]*)/.exec(line);
+    const indent = indentMatch ? indentMatch[1].length : 0;
+    if (indent < minIndent) {
+      minIndent = indent;
+    }
+  }
+
+  const normalizedLines =
+    Number.isFinite(minIndent) && minIndent > 0
+      ? strippedLines.map((line) => (line.trim().length === 0 ? '' : line.slice(minIndent)))
+      : strippedLines;
+
+  return normalizedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/^\n+|\n+$/g, '');
+}
+
+/**
+ * Cleans IDE gutter line numbers inside fenced Markdown code blocks (skipping JSON blocks).
+ */
+export function sanitizeMarkdownCodeBlocks(markdown: string): string {
+  return markdown.replace(/```([a-zA-Z0-9_+#.-]*)\r?\n([\s\S]*?)```/g, (full, lang: string, body: string) => {
+    const lowerLang = (lang || '').trim().toLowerCase();
+    if (!body.trim() || lowerLang === 'json') {
+      return full;
+    }
+    const cleaned = stripEditorLineNumbers(body);
+    return `\`\`\`${lang}\n${cleaned}\n\`\`\``;
+  });
+}
+
 function normalizeCodeBlocks(value: unknown, markdown: string): CodeSnippet[] {
   if (Array.isArray(value)) {
     const cleaned = value
       .map((item) => {
         if (!item || typeof item !== 'object') return null;
         const rec = item as Record<string, unknown>;
-        const code = typeof rec.code === 'string' ? rec.code.replace(/\s+$/, '') : '';
+        const rawCode = typeof rec.code === 'string' ? rec.code.replace(/\s+$/, '') : '';
+        const code = stripEditorLineNumbers(rawCode);
         if (!code.trim()) return null;
         const language =
           typeof rec.language === 'string' && rec.language.trim()
@@ -425,8 +548,8 @@ function parseVisionModelText(
   if (parsed) {
     let markdown =
       typeof parsed.markdown === 'string' && parsed.markdown.trim()
-        ? parsed.markdown.trim()
-        : text;
+        ? sanitizeMarkdownCodeBlocks(parsed.markdown.trim())
+        : sanitizeMarkdownCodeBlocks(text);
     const codeBlocks = normalizeCodeBlocks(parsed.codeBlocks, markdown);
     const latexBlocks = normalizeLatexBlocks(parsed.latexBlocks, markdown);
     const category = normalizeCategory(parsed.category, codeBlocks, latexBlocks);
@@ -468,7 +591,7 @@ function parseVisionModelText(
   }
 
   // Graceful plain-text fallback when the model skips JSON formatting.
-  const fallbackMarkdown = text || 'No text detected in this frame.';
+  const fallbackMarkdown = sanitizeMarkdownCodeBlocks(text || 'No text detected in this frame.');
   const codeBlocks = extractCodeBlocksFromMarkdown(fallbackMarkdown);
   const latexBlocks = extractLatexBlocksFromMarkdown(fallbackMarkdown);
   const category = normalizeCategory(undefined, codeBlocks, latexBlocks);
