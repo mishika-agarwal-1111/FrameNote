@@ -1,6 +1,6 @@
 # FrameNote Evaluation Scorecard
 
-Generated: 2026-12-28T12:23:15.141Z
+Generated: 2026-12-28T12:37:03.621Z
 Status: **PASS**
 
 ## Summary Metrics

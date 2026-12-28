@@ -334,6 +334,34 @@ export function findMatchingSlideCard(
 }
 
 /**
+ * Determines whether a captured frame should be converted via Vision AI in the background
+ * before updating the UI, keeping the last finished readable card visible instead of
+ * flashing or overwriting it with raw local OCR.
+ */
+export function shouldConvertFrameInBackground(params: {
+  autoEscalateVision: boolean;
+  ocrNeedsVisionReview: boolean;
+  ocrCategory: FrameContentCategory;
+  existingCard: StudyCard | null;
+}): boolean {
+  if (!params.autoEscalateVision) {
+    return false;
+  }
+  if (params.ocrNeedsVisionReview) {
+    return true;
+  }
+  if (params.existingCard && params.existingCard.provenance === 'vision-ai') {
+    return true;
+  }
+  return (
+    params.ocrCategory === 'code' ||
+    params.ocrCategory === 'math' ||
+    params.ocrCategory === 'diagram' ||
+    params.ocrCategory === 'mixed'
+  );
+}
+
+/**
  * Merges a newer snapshot into an existing card while preserving its identity,
  * slide anchor, problem statement, and any attached Hinglish audio notes.
  */

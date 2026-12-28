@@ -210,6 +210,31 @@ function cleanIdeChromeLines(lines: string[]): { cleanedLines: string[]; chromeR
   return { cleanedLines, chromeRemovedCount };
 }
 
+function isGarbledOcrLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (
+    trimmed.includes('§') ||
+    /\b\d{1,2}:\d{2}\s*\/\s*\d{1,2}:\d{2}\b/.test(trimmed) ||
+    /\bMN\s*@/.test(trimmed) ||
+    /\bn\d+\/\d+\b/.test(trimmed)
+  ) {
+    return true;
+  }
+  if (/[;={}()[\]<>]/.test(trimmed)) {
+    return false;
+  }
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  if (tokens.length < 4) {
+    return false;
+  }
+  const shortTokens = tokens.filter((t) => t.replace(/[.,!?:'"`~|—–-]/g, '').length <= 3).length;
+  const weirdAbbrev = tokens.filter((t) => /^(?:[A-Z]{2,3}|[A-Z][a-z]{0,2}[.,]?)$/.test(t)).length;
+  return shortTokens / tokens.length >= 0.75 && weirdAbbrev >= 2;
+}
+
 function detectIdeLayoutNoise(
   rawLines: string[],
   cleanedLines: string[],
@@ -226,13 +251,21 @@ function detectIdeLayoutNoise(
   }
 
   let sidebarInterleaveCount = 0;
+  let garbledLineCount = 0;
   for (const line of cleanedLines) {
     if (SIDEBAR_NOISE_LINE_RE.test(line)) {
       sidebarInterleaveCount += 1;
     }
+    if (isGarbledOcrLine(line)) {
+      garbledLineCount += 1;
+    }
   }
 
-  return sidebarInterleaveCount >= 3 || (chromeRemovedCount >= 1 && sidebarInterleaveCount >= 2);
+  return (
+    garbledLineCount >= 2 ||
+    sidebarInterleaveCount >= 3 ||
+    (chromeRemovedCount >= 1 && sidebarInterleaveCount >= 2)
+  );
 }
 
 function inferCodeLanguage(code: string): string {
@@ -642,6 +675,7 @@ export function scoreAndStructureOcr(
     averageConfidence < confidenceThreshold ||
     category === 'diagram' ||
     (category === 'math' && averageConfidence < 80) ||
+    (category === 'code' && averageConfidence < 78) ||
     trimmedText.length < 8;
 
   const codeBlocks = extractCodeBlocks(lines, category);

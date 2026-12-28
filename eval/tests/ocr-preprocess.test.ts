@@ -208,4 +208,28 @@ describe('scoreAndStructureOcr', () => {
     expect(res.codeBlocks[0].code).toContain('    return;');
     expect(res.formattedMarkdown).not.toContain('14 private static');
   });
+
+  it('flags garbled 72% IDE/YouTube overlay OCR frames for background Vision AI conversion', () => {
+    const garbledJava = [
+      'JCI Sp A, Mg SAH Mig',
+      'ER LEN EE RT Er PRP Sr SR PP',
+      '1. for (int i = 8; i < midIndex; i++) {',
+      'leftHalf[i] = inputArray[i]; |',
+      '} § | Va AEA Ve',
+      'mergeSort(leftHalf);',
+      '45}',
+      '46',
+      'Bl private static void',
+      '49: private static void printArray(int[] num',
+      '50 for (int i = 0; i < numbers.length; i++)',
+      '51 System.out.println(numbers[i]);',
+      'MN @ n23/230 Coding the merge met. > @ BEB',
+    ].join('\n');
+
+    const words = garbledJava.split(/\s+/).map((t) => ({ text: t, confidence: 72 }));
+    const res = scoreAndStructureOcr(garbledJava, words, 65);
+
+    expect(res.category).toBe('code');
+    expect(res.needsVisionReview).toBe(true);
+  });
 });

@@ -3,6 +3,7 @@ import {
   findMatchingSlideCard,
   getLatestCard,
   mergeCardInPlace,
+  shouldConvertFrameInBackground,
   shouldMergeIntoCard,
 } from '../../apps/extension/lib/card-merger';
 import {
@@ -307,5 +308,51 @@ describe('card-merger', () => {
       latexBlocks: ['\\theta = \\frac{\\pi}{3}'],
     });
     expect(findMatchingSlideCard([q1Card, q2Card], q1Revisited, 0.55)?.id).toBe('slide-1');
+  });
+
+  it('shouldConvertFrameInBackground prevents downgrading Vision AI cards or flashing raw OCR', () => {
+    const existingVision = makeCard({ provenance: 'vision-ai' });
+
+    // Existing Vision AI card MUST always update via Vision in the background even if OCR says 72% OK.
+    expect(
+      shouldConvertFrameInBackground({
+        autoEscalateVision: true,
+        ocrNeedsVisionReview: false,
+        ocrCategory: 'slide',
+        existingCard: existingVision,
+      }),
+    ).toBe(true);
+
+    // Code, math, diagram, and mixed frames convert in the background before display.
+    for (const cat of ['code', 'math', 'diagram', 'mixed'] as const) {
+      expect(
+        shouldConvertFrameInBackground({
+          autoEscalateVision: true,
+          ocrNeedsVisionReview: false,
+          ocrCategory: cat,
+          existingCard: null,
+        }),
+      ).toBe(true);
+    }
+
+    // High-confidence plain slide with no prior Vision card can render immediately.
+    expect(
+      shouldConvertFrameInBackground({
+        autoEscalateVision: true,
+        ocrNeedsVisionReview: false,
+        ocrCategory: 'slide',
+        existingCard: null,
+      }),
+    ).toBe(false);
+
+    // Respects user disabling autoEscalateVision.
+    expect(
+      shouldConvertFrameInBackground({
+        autoEscalateVision: false,
+        ocrNeedsVisionReview: true,
+        ocrCategory: 'code',
+        existingCard: existingVision,
+      }),
+    ).toBe(false);
   });
 });

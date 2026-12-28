@@ -21,6 +21,7 @@ import {
   stripDataUrlPrefix,
   transcribeAudioChunk,
 } from '../../../lib/api';
+import { shouldConvertFrameInBackground } from '../../../lib/card-merger';
 import { runLocalOcr } from '../../../lib/ocr';
 import { saveFrameImage } from '../../../lib/storage';
 import type {
@@ -219,10 +220,14 @@ export const LocalMp4Uploader = forwardRef<
           slideAnchor,
         };
 
-        onKeyframeCreated(card);
+        const convertInBg = shouldConvertFrameInBackground({
+          autoEscalateVision: settings.autoEscalateVision,
+          ocrNeedsVisionReview: card.needsVisionReview,
+          ocrCategory: card.category,
+          existingCard: null,
+        });
 
-        if (settings.autoEscalateVision && card.needsVisionReview) {
-          onKeyframeUpdated({ ...card, visionStatus: 'loading' });
+        if (convertInBg) {
           try {
             const res = await analyzeFrameWithVision(
               {
@@ -236,7 +241,7 @@ export const LocalMp4Uploader = forwardRef<
               },
               settings,
             );
-            onKeyframeUpdated({
+            onKeyframeCreated({
               ...card,
               provenance: 'vision-ai',
               visionStatus: 'done',
@@ -250,14 +255,17 @@ export const LocalMp4Uploader = forwardRef<
               problemStatement: res.problemStatement || card.problemStatement,
             });
           } catch (err) {
-            onKeyframeUpdated({
+            onKeyframeCreated({
               ...card,
               visionStatus: 'error',
               visionError:
                 err instanceof Error ? err.message : 'Auto Vision AI failed',
             });
           }
+          return;
         }
+
+        onKeyframeCreated(card);
       } catch (err) {
         setStatusError(
           err instanceof Error ? err.message : 'Failed to capture/OCR video frame.',

@@ -19,6 +19,7 @@ import {
   findMatchingSlideCardByAnchor,
   getLatestCard,
   mergeCardInPlace,
+  shouldConvertFrameInBackground,
 } from '../../lib/card-merger';
 import { runLocalOcr } from '../../lib/ocr';
 import {
@@ -109,6 +110,7 @@ export const App: React.FC = () => {
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [ocrRunning, setOcrRunning] = useState(false);
+  const [processingPhase, setProcessingPhase] = useState<'idle' | 'ocr' | 'vision'>('idle');
   const [filterChip, setFilterChip] = useState<FilterChip>('all');
   const [sortOrder, setSortOrder] = useState<'newest' | 'timeline'>('newest');
   const [dismissedStopReason, setDismissedStopReason] = useState<string | null>(null);
@@ -380,6 +382,7 @@ export const App: React.FC = () => {
   const processCapturedKeyframe = useCallback(
     async (message: Extract<ExtensionMessage, { type: 'KEYFRAME_CAPTURED' }>) => {
       setOcrRunning(true);
+      setProcessingPhase('ocr');
       try {
         const currentSettings = settingsRef.current;
         const sessionId = message.sessionId || activeSessionIdRef.current || 'default';
@@ -426,106 +429,34 @@ export const App: React.FC = () => {
           existingCards,
           message.slideAnchor,
         );
+        const preTarget =
+          findMatchingSlideCard(existingCards, ocrCard, message.diffScore) ??
+          anchorMatch ??
+          (latestCard &&
+          latestCard.provenance !== 'edited' &&
+          message.diffScore < 0.35
+            ? latestCard
+            : null);
 
-        if (currentSettings.autoEscalateVision && ocrCard.needsVisionReview) {
-          const preTarget =
-            anchorMatch ??
-            (latestCard &&
-            latestCard.provenance !== 'edited' &&
-            message.diffScore < 0.35
-              ? latestCard
-              : null);
+        const convertInBg = shouldConvertFrameInBackground({
+          autoEscalateVision: currentSettings.autoEscalateVision,
+          ocrNeedsVisionReview: ocrCard.needsVisionReview,
+          ocrCategory: ocrCard.category,
+          existingCard: preTarget,
+        });
 
+        if (convertInBg) {
+          setProcessingPhase('vision');
+
+          // Keep any existing finished readable card untouched while Vision AI converts the new frame in the background.
           if (preTarget) {
-            // Keep existing slide card visible while Vision AI analyzes the updated frame.
             updateCardInSession({
               ...preTarget,
               visionStatus: 'loading',
               visionError: undefined,
             });
-            try {
-              const { base64, mimeType } = stripDataUrlPrefix(message.croppedDataUrl);
-              const res = await analyzeFrameWithVision(
-                {
-                  imageBase64: base64,
-                  mimeType,
-                  frameHash: message.frameHash,
-                  timestampSec: message.timestampSec,
-                  rawOcrText: ocr.rawText,
-                  ocrConfidence: ocr.averageConfidence,
-                  categoryHint: ocr.category,
-                },
-                currentSettings,
-              );
-              const visionCard: StudyCardType = {
-                ...ocrCard,
-                provenance: 'vision-ai',
-                visionStatus: 'done',
-                visionError: undefined,
-                needsVisionReview: false,
-                title: res.title || ocrCard.title,
-                category: res.category || ocrCard.category,
-                markdown: res.markdown || ocrCard.markdown,
-                codeBlocks: Array.isArray(res.codeBlocks) ? res.codeBlocks : [],
-                latexBlocks: Array.isArray(res.latexBlocks) ? res.latexBlocks : [],
-                ocrConfidence: res.confidence,
-                problemStatement: res.problemStatement,
-              };
-
-              const freshCards =
-                sessionsRef.current.find((s) => s.id === sessionId)?.cards ??
-                existingCards;
-              const finalMatch = findMatchingSlideCard(
-                freshCards,
-                visionCard,
-                message.diffScore,
-              );
-
-              if (finalMatch) {
-                const merged = mergeCardInPlace(finalMatch, visionCard);
-                const oldImageKey = finalMatch.imageKey;
-                await persistSessionUpdate(
-                  (session) => ({
-                    ...session,
-                    cards: session.cards.map((c) => {
-                      if (c.id === finalMatch.id) return merged;
-                      if (c.id === preTarget.id) {
-                        return {
-                          ...c,
-                          visionStatus: c.provenance === 'vision-ai' ? 'done' : 'idle',
-                        };
-                      }
-                      return c;
-                    }),
-                  }),
-                  sessionId,
-                );
-                if (oldImageKey && oldImageKey !== merged.imageKey) {
-                  void deleteFrameImage(oldImageKey).catch(() => undefined);
-                }
-              } else {
-                updateCardInSession({
-                  ...preTarget,
-                  visionStatus: preTarget.provenance === 'vision-ai' ? 'done' : 'idle',
-                });
-                await appendCardToSession(visionCard, fallbackMeta);
-              }
-            } catch (err) {
-              updateCardInSession({
-                ...preTarget,
-                visionStatus: 'error',
-                visionError:
-                  err instanceof Error ? err.message : 'Auto Vision AI failed',
-              });
-            }
-            return;
           }
 
-          // New distinct scene or no previous mergeable card: append and escalate.
-          await appendCardToSession(
-            { ...ocrCard, visionStatus: 'loading' },
-            fallbackMeta,
-          );
           try {
             const { base64, mimeType } = stripDataUrlPrefix(message.croppedDataUrl);
             const res = await analyzeFrameWithVision(
@@ -555,25 +486,33 @@ export const App: React.FC = () => {
               problemStatement: res.problemStatement,
             };
 
-            const freshCards = (
+            const freshCards =
               sessionsRef.current.find((s) => s.id === sessionId)?.cards ??
-              existingCards
-            ).filter((c) => c.id !== ocrCard.id);
-            const finalMatch = findMatchingSlideCard(
-              freshCards,
-              visionCard,
-              message.diffScore,
-            );
+              existingCards;
+            const matchedTarget =
+              findMatchingSlideCard(freshCards, visionCard, message.diffScore) ??
+              (preTarget
+                ? freshCards.find(
+                    (c) => c.id === preTarget.id && c.provenance !== 'edited',
+                  ) ?? null
+                : null);
 
-            if (finalMatch) {
-              const merged = mergeCardInPlace(finalMatch, visionCard);
-              const oldImageKey = finalMatch.imageKey;
+            if (matchedTarget) {
+              const merged = mergeCardInPlace(matchedTarget, visionCard);
+              const oldImageKey = matchedTarget.imageKey;
               await persistSessionUpdate(
                 (session) => ({
                   ...session,
-                  cards: session.cards
-                    .filter((c) => c.id !== ocrCard.id)
-                    .map((c) => (c.id === finalMatch.id ? merged : c)),
+                  cards: session.cards.map((c) => {
+                    if (c.id === matchedTarget.id) return merged;
+                    if (preTarget && c.id === preTarget.id) {
+                      return {
+                        ...c,
+                        visionStatus: c.provenance === 'vision-ai' ? 'done' : 'idle',
+                      };
+                    }
+                    return c;
+                  }),
                 }),
                 sessionId,
               );
@@ -581,20 +520,40 @@ export const App: React.FC = () => {
                 void deleteFrameImage(oldImageKey).catch(() => undefined);
               }
             } else {
-              updateCardInSession(visionCard);
+              if (preTarget) {
+                updateCardInSession({
+                  ...preTarget,
+                  visionStatus: preTarget.provenance === 'vision-ai' ? 'done' : 'idle',
+                });
+              }
+              await appendCardToSession(visionCard, fallbackMeta);
             }
           } catch (err) {
-            updateCardInSession({
-              ...ocrCard,
-              visionStatus: 'error',
-              visionError:
-                err instanceof Error ? err.message : 'Auto Vision AI failed',
-            });
+            const visionError =
+              err instanceof Error ? err.message : 'Auto Vision AI failed';
+            if (preTarget) {
+              // Preserve the last finished readable card on error — never overwrite with raw OCR.
+              updateCardInSession({
+                ...preTarget,
+                visionStatus: 'error',
+                visionError,
+              });
+            } else {
+              // No prior card exists yet: append raw OCR as an offline fallback for manual retry.
+              await appendCardToSession(
+                {
+                  ...ocrCard,
+                  visionStatus: 'error',
+                  visionError,
+                },
+                fallbackMeta,
+              );
+            }
           }
           return;
         }
 
-        // Local-OCR-only mode: merge into matching slide card anywhere in the session.
+        // Local-OCR-only mode (or high-confidence plain slide with no prior Vision card).
         await upsertOrAppendCard(ocrCard, {
           diffScore: message.diffScore,
           fallbackMeta,
@@ -605,6 +564,7 @@ export const App: React.FC = () => {
         );
       } finally {
         setOcrRunning(false);
+        setProcessingPhase('idle');
       }
     },
     [appendCardToSession, persistSessionUpdate, updateCardInSession, upsertOrAppendCard],
@@ -954,7 +914,11 @@ export const App: React.FC = () => {
                     {(captureStatus.lastDiffScore * 100).toFixed(1)}%
                   </span>
                   {ocrRunning && (
-                    <span className="ml-2 text-[var(--fn-text-secondary)]">Processing…</span>
+                    <span className="ml-2 text-[var(--fn-text-secondary)]">
+                      {processingPhase === 'vision'
+                        ? 'Converting with Vision AI…'
+                        : 'Processing…'}
+                    </span>
                   )}
                 </span>
                 <span
